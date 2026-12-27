@@ -39,6 +39,9 @@ jobs:
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/LiteYouTube.app Payload/
+          cp -f Resources/adblock.js Payload/LiteYouTube.app/
+          cp -f Resources/zoom.js Payload/LiteYouTube.app/
+          codesign --force --deep --sign - Payload/LiteYouTube.app
           zip -r LiteYouTube-iOS.ipa Payload
 
       - name: Upload IPA Artifact
