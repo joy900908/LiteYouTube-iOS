@@ -1,0 +1,20 @@
+{
+  "name": "Lite YouTube iOS Source",
+  "identifier": "com.litebrowser.yt.source",
+  "apps": [
+    {
+      "name": "Lite YouTube",
+      "bundleIdentifier": "com.litebrowser.yt.ios",
+      "developerName": "LiteBrowser",
+      "localizedDescription": "광고 차단, 백그라운드 재생, 전체화면, 좌우 슬라이드 탐색을 지원하는 경량 유튜브 앱",
+      "versions": [
+        {
+          "version": "2.2.0",
+          "date": "2026-12-27",
+          "downloadURL": "https://github.com/<YOUR_GITHUB_ID>/<YOUR_REPO>/releases/download/v2.2.0/LiteYouTube-iOS.ipa",
+          "size": 1500000
+        }
+      ]
+    }
+  ]
+}
