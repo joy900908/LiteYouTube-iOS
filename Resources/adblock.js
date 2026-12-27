@@ -2,32 +2,52 @@
   if (window.__liteAdblockLoaded) return;
   window.__liteAdblockLoaded = true;
 
-  var AD_KEYS = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'];
-  function strip(obj) {
+  var AD_KEYS = [
+    'adPlacements',
+    'playerAds',
+    'adSlots',
+    'adBreakHeartbeatParams',
+    'adBreakParams'
+  ];
+
+  function strip(obj, depth) {
     try {
-      if (!obj || typeof obj !== 'object') return obj;
-      AD_KEYS.forEach(function (k) { if (k in obj) { try { delete obj[k]; } catch (e) { obj[k] = undefined; } } });
-      if (obj.playerResponse) strip(obj.playerResponse);
-      if (obj.response) strip(obj.response);
+      if (!obj || typeof obj !== 'object' || (depth || 0) > 6) return obj;
+      var d = (depth || 0) + 1;
+      for (var i = 0; i < AD_KEYS.length; i++) {
+        var k = AD_KEYS[i];
+        if (k in obj) {
+          try { delete obj[k]; } catch (e) { obj[k] = undefined; }
+        }
+      }
+      if (obj.playerResponse) strip(obj.playerResponse, d);
+      if (obj.response) strip(obj.response, d);
+      if (Array.isArray(obj)) {
+        for (var j = 0; j < obj.length; j++) {
+          if (obj[j] && typeof obj[j] === 'object') strip(obj[j], d);
+        }
+      }
     } catch (e) {}
     return obj;
   }
 
+  // 1. Hook JSON.parse
   var origParse = JSON.parse;
   JSON.parse = function () {
     var r = origParse.apply(this, arguments);
-    return strip(r);
+    return strip(r, 0);
   };
 
+  // 2. Hook fetch (json & text for YouTube API endpoints)
   var origFetch = window.fetch;
   if (origFetch) {
     window.fetch = function () {
       return origFetch.apply(this, arguments).then(function (resp) {
         try {
           var url = (resp && resp.url) || '';
-          if (/youtube\.com\/youtubei\/v1\/(player|next|browse)/.test(url)) {
+          if (/youtube\.com\/youtubei\/v1\/(player|next|browse|reel)/.test(url)) {
             var origJson = resp.json.bind(resp);
-            resp.json = function () { return origJson().then(strip); };
+            resp.json = function () { return origJson().then(function (d) { return strip(d, 0); }); };
           }
         } catch (e) {}
         return resp;
@@ -35,24 +55,28 @@
     };
   }
 
-  try {
-    var ipr = undefined;
-    Object.defineProperty(window, 'ytInitialPlayerResponse', {
-      configurable: true,
-      get: function () { return ipr; },
-      set: function (v) { ipr = strip(v); }
-    });
-  } catch (e) {}
+  // 3. Hook ytInitialPlayerResponse & ytInitialData
+  ['ytInitialPlayerResponse', 'ytInitialData'].forEach(function (prop) {
+    try {
+      var val = window[prop] ? strip(window[prop], 0) : undefined;
+      Object.defineProperty(window, prop, {
+        configurable: true,
+        get: function () { return val; },
+        set: function (v) { val = strip(v, 0); }
+      });
+    } catch (e) {}
+  });
 
+  // 4. Hide banner/feed/companion ads ONLY (keep skip button containers intact so clicks work)
   var CSS = [
     '.ytp-ad-overlay-container', '.ytp-ad-overlay-slot', '.ytp-ad-image-overlay',
-    '.ytp-ad-module', '.ytp-ad-player-overlay', '.ytp-ad-text-overlay',
+    '.ytp-ad-text-overlay',
     '#player-ads', '#masthead-ad', 'ytd-ad-slot-renderer', 'ytd-in-feed-ad-layout-renderer',
     'ytd-banner-promo-renderer', 'ytd-promoted-sparkles-web-renderer',
     'ytm-promoted-sparkles-web-renderer', 'ytm-companion-ad-renderer',
     'ytm-promoted-video-renderer', 'ytm-display-ad-renderer',
     'ad-slot-renderer', 'ytm-ad-slot-renderer', 'ytm-in-feed-ad-layout-renderer',
-    '.video-ads', '.ytp-ad-persistent-progress-bar-container'
+    '.ytp-ad-persistent-progress-bar-container'
   ].join(',') + ' { display: none !important; }';
 
   function injectCss() {
@@ -64,31 +88,108 @@
   }
 
   var SKIP_SELECTORS = [
-    '.ytp-ad-skip-button', '.ytp-ad-skip-button-modern', '.ytp-skip-ad-button',
-    '.ytp-ad-skip-button-container button', 'button.ytp-ad-skip-button-modern',
-    '.ytp-ad-overlay-close-button'
+    '.ytp-skip-ad-button',
+    '.ytp-ad-skip-button',
+    '.ytp-ad-skip-button-modern',
+    '.ytp-ad-skip-button-container button',
+    '.ytp-ad-skip-button-slot button',
+    'button.ytp-ad-skip-button-modern',
+    '.ytp-ad-overlay-close-button',
+    '[id^="skip-button"] button',
+    '.ytm-skip-ad-button'
   ];
+
+  var SKIP_TEXT_RE = /^(skip(\s+ad(s)?)?|건너뛰기|광고\s*건너뛰기)$/i;
+  var wasAdShowing = false;
+  var savedMuted = false;
+
+  function triggerClick(el) {
+    if (!el) return;
+    try {
+      var rect = el.getBoundingClientRect();
+      var cx = rect.left + rect.width / 2;
+      var cy = rect.top + rect.height / 2;
+      ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (type) {
+        try {
+          el.dispatchEvent(new MouseEvent(type, {
+            bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy
+          }));
+        } catch (e) {}
+      });
+      el.click();
+    } catch (e) {}
+  }
+
+  function clickSkipButtons() {
+    var clicked = false;
+    for (var i = 0; i < SKIP_SELECTORS.length; i++) {
+      var els = document.querySelectorAll(SKIP_SELECTORS[i]);
+      for (var j = 0; j < els.length; j++) {
+        triggerClick(els[j]);
+        clicked = true;
+      }
+    }
+    // Fallback: find any visible button with Skip / 건너뛰기 text inside player
+    var player = document.querySelector('#movie_player, .html5-video-player, ytm-player');
+    if (player) {
+      var buttons = player.querySelectorAll('button, [role="button"]');
+      for (var k = 0; k < buttons.length; k++) {
+        var txt = (buttons[k].textContent || '').trim();
+        if (txt && SKIP_TEXT_RE.test(txt)) {
+          triggerClick(buttons[k]);
+          clicked = true;
+        }
+      }
+    }
+    return clicked;
+  }
+
+  function isAdActive() {
+    var player = document.querySelector('#movie_player, .html5-video-player');
+    if (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) {
+      return true;
+    }
+    if (document.querySelector('.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-visit-advertiser-button, .ytp-ad-simple-ad-badge, .ytp-ad-duration-remaining')) {
+      return true;
+    }
+    return false;
+  }
 
   function skipAds() {
     try {
-      var player = document.querySelector('#movie_player, .html5-video-player');
-      var adShowing = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
-      SKIP_SELECTORS.forEach(function (sel) {
-        document.querySelectorAll(sel).forEach(function (el) {
-          try { el.click(); } catch (e) {}
-        });
-      });
+      var adShowing = isAdActive();
+      clickSkipButtons();
+
+      var video = document.querySelector('video.html5-main-video, #movie_player video, video');
       if (adShowing) {
-        var video = document.querySelector('video.html5-main-video, video');
+        if (!wasAdShowing && video) {
+          savedMuted = video.muted;
+        }
+        wasAdShowing = true;
         if (video) {
           video.muted = true;
-          if (isFinite(video.duration) && video.duration > 0) video.currentTime = video.duration;
-          video.playbackRate = 16;
-          if (video.paused) video.play().catch(function () {});
+          try {
+            if (isFinite(video.duration) && video.duration > 0.2) {
+              video.currentTime = video.duration - 0.05;
+            }
+          } catch (e) {}
+          try {
+            video.playbackRate = 16;
+          } catch (e) {
+            try { video.playbackRate = 8; } catch (e2) {}
+          }
+          if (video.paused) {
+            video.play().catch(function () {});
+          }
         }
-      } else {
-        var v = document.querySelector('video.html5-main-video, video');
-        if (v && v.playbackRate === 16) { v.playbackRate = 1; v.muted = false; }
+      } else if (wasAdShowing) {
+        wasAdShowing = false;
+        if (video) {
+          if (video.playbackRate > 2) {
+            try { video.playbackRate = 1; } catch (e) {}
+          }
+          video.muted = savedMuted;
+        }
       }
     } catch (e) {}
   }
@@ -96,7 +197,19 @@
   function start() {
     injectCss();
     skipAds();
-    setInterval(skipAds, 400);
+    setInterval(skipAds, 200);
+
+    try {
+      var observer = new MutationObserver(function () {
+        skipAds();
+      });
+      observer.observe(document.documentElement || document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class']
+      });
+    } catch (e) {}
   }
 
   if (document.readyState === 'loading') {
